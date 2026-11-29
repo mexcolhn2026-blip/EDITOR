@@ -1,6 +1,6 @@
 ---
 name: video-narrado
-description: EDITOR de videos narrados. Toma un video del usuario, lo analiza (cuánto dura y si quien sale es hombre o mujer), lo limpia solo (corta subtítulos y letras quemadas, difumina marcas de agua fijas y corta el relleno del final, sea negro, logos, carteles o letras chinas), inventa una historia que encaja con cada escena y la narra con una voz gratis del mismo sexo que quien sale (edge-tts), con subtítulos animados arriba, música si la pide, su portada y un archivo liviano sin perder calidad. Todo con código, sin gastar créditos. Vertical (TikTok, Reels, Shorts) u horizontal (YouTube). Úsala cuando el usuario da un video y pide narrarlo, ponerle una historia, ponerle voz, limpiarlo o «inventarle algo».
+description: EDITOR de videos narrados. Toma un video del usuario, lo analiza (cuánto dura y si quien sale es hombre o mujer), lo limpia solo (corta los planos donde sale el rostro de una persona, subtítulos y letras quemadas, difumina marcas de agua fijas y corta el relleno del final, sea negro, logos, carteles o letras chinas), inventa una historia que encaja con cada escena y la narra con una voz gratis del mismo sexo que quien sale (edge-tts), con subtítulos animados arriba, música si la pide, su portada y un archivo liviano sin perder calidad. Todo con código, sin gastar créditos. Vertical (TikTok, Reels, Shorts) u horizontal (YouTube). Úsala cuando el usuario da un video y pide narrarlo, ponerle una historia, ponerle voz, limpiarlo o «inventarle algo».
 ---
 
 # Video narrado (EDITOR)
@@ -26,6 +26,10 @@ carpeta del proyecto.
    (créala si no existe) y corre `python <skill>/scripts/hacer.py analizar` (con `--video <ruta>` si está en otro lado).
    Si no hay ningún video, pídeselo en una línea: que lo ponga en la carpeta del proyecto, con su ruta completa.
    `analizar` mide la duración, transcribe lo que se dice y **limpia el video solo**:
+   - **Rostros de personas**: ninguna cara puede quedar en el video. Corta cada plano donde sale la cara de alguien,
+     de frente o de lado (detector YuNet de OpenCV, `modelos/face_detection_yunet_2023mar.onnx`, en la computadora).
+     El corte llega hasta el cambio de plano si está a menos de 2 s, así que se va el plano entero y no queda media
+     cara. Las manos y los brazos sí se quedan. Solo si el usuario pide dejar las caras, `analizar --con-caras`.
    - **Letras de paso** (subtítulos en otro idioma, títulos, avisos), arriba o abajo del cuadro: corta esos pedacitos
      y sigue con el resto. Solo cuenta letra blanca con contorno negro, en renglones: no confunde el agua, una rejilla
      ni un bordado.
@@ -34,13 +38,15 @@ carpeta del proyecto.
    - **El final**: si acaba en negro, en un cartel quieto (logo, «síguenos»), en signos o en letras chinas, lo corta
      desde donde empieza el relleno (como mucho, la cuarta parte del video).
    Deja `fuentes/editado.mp4`, que pasa a ser el video del proyecto, con su hoja y sus palabras ya calculadas, y las
-   hojas para comprobarlo: `revision/limpieza-cortes.png` (en cada cuadro debe verse lo que se cortó: letras, negro, un
-   cartel), `revision/limpieza-queda.png` (en ninguno deben verse letras) y `revision/limpieza-tapado.png` (la marca,
-   difuminada). Míralas. Si un corte está mal, `hacer.py recortar --quitar <a-b,…>` con los cortes buenos (en segundos
+   hojas para comprobarlo: `revision/limpieza-cortes.png` (en cada cuadro debe verse lo que se cortó: una cara, letras,
+   negro, un cartel), `revision/limpieza-queda.png` (en ninguno deben verse caras ni letras) y `revision/limpieza-tapado.png` (la marca,
+   difuminada). Míralas, y en `revision/hoja-original.png` que no quede ninguna cara: si queda una, añade su tramo
+   con `recortar --quitar` (junto a los demás cortes de `limpieza.json`). Si un corte está mal, `hacer.py recortar --quitar <a-b,…>` con los cortes buenos (en segundos
    del video entero, de `revision/limpieza.json`), o `--quitar ninguno` para el video entero. Si la limpieza se lleva
    más de la mitad del video, díselo al usuario y pregúntale si sigue antes de escribir la historia.
    Listo cuando sale «✓ analizado» y las hojas de limpieza están bien.
-2. **Quién sale.** Abre `revision/hoja-original.png` (un cuadro cada pocos segundos, con su tiempo) y mira quién sale:
+2. **Quién sale.** Abre `revision/hoja-original.png` (un cuadro cada pocos segundos, con su tiempo) y mira quién sale
+   (ya sin caras: decide por las manos, la ropa o las caras que viste en `limpieza-cortes.png`):
    manos, cara, uñas pintadas, tacones, vestido o ropa de mujer → `hacer.py persona mujer`; manos, cara, barba o ropa
    de hombre → `hacer.py persona hombre`; nadie (solo comida, paisaje, animales) → `hacer.py persona nadie`. Con eso se
    elige la voz: mujer, Dalia (`es-MX-DaliaNeural`); hombre, Jorge (`es-MX-JorgeNeural`). La historia va en esa voz

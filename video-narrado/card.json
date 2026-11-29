@@ -1,7 +1,7 @@
 {
   "id": "video-narrado",
   "title": "Video narrado (EDITOR)",
-  "description": "Tu video limpio (sin subtítulos, marcas ni relleno al final), con una historia inventada y narrada con la voz del sexo de quien sale, subtítulos animados arriba y su portada, liviano y sin gastar créditos.",
+  "description": "Tu video limpio (sin rostros de personas, subtítulos, marcas ni relleno al final), con una historia inventada y narrada con la voz del sexo de quien sale, subtítulos animados arriba y su portada, liviano y sin gastar créditos.",
   "skill": "video-narrado",
   "version": "2.0",
   "basadoEn": "video-documental",

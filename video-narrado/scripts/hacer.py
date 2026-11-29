@@ -2,9 +2,9 @@
 Video narrado: el video del usuario con una historia inventada encima, su voz, subtítulos palabra por palabra y la
 portada. Se corre desde la carpeta del proyecto (la de `Carpeta:`), con el `python` del sistema.
 
-    python <skill>/scripts/hacer.py analizar [--video <ruta>] [--sin-limpiar]
+    python <skill>/scripts/hacer.py analizar [--video <ruta>] [--sin-limpiar] [--con-caras]
     python <skill>/scripts/hacer.py persona mujer|hombre|nadie
-    python <skill>/scripts/hacer.py limpiar
+    python <skill>/scripts/hacer.py limpiar [--con-caras]
     python <skill>/scripts/hacer.py recortar --quitar <a-b,c-d,…|ninguno> [--sin-tapar]
     python <skill>/scripts/hacer.py --formato vertical|horizontal [--edge <voz> [--voz-distinta] | --audio <archivo>]
                                     [--original 0.2] [--velocidad +0%] [--musica [--pista <audio>]]
@@ -12,7 +12,7 @@ portada. Se corre desde la carpeta del proyecto (la de `Carpeta:`), con el `pyth
                                     [--desde <segundo>]
 
 `analizar` copia el video a `fuentes/original.<ext>`, lo mide, transcribe lo que se dice en él y lo limpia (`limpiar`):
-corta los subtítulos y letras de paso (arriba o abajo), difumina las marcas fijas y corta el relleno del final (negro,
+corta los tramos donde sale el rostro de una persona (YuNet, salvo `--con-caras`), los subtítulos y letras de paso (arriba o abajo), difumina las marcas fijas y corta el relleno del final (negro,
 un cartel quieto, logos o letras). Deja `fuentes/editado.mp4` si cambió algo, la hoja de lo que queda en
 `revision/hoja-original.png`, las hojas para comprobar la limpieza y `revision/analisis.json` con cuántas palabras
 caben. `persona` apunta quién sale, y con eso se elige la voz.
@@ -150,7 +150,7 @@ def analizar(raiz: Path, args: list[str]) -> None:
     info["palabras_max"] = int(util * LENTO_MAX * PALABRAS_POR_SEGUNDO * 0.92)
     guardar(raiz / "revision" / "analisis.json", info)
     if "--sin-limpiar" not in args:
-        info = limpiar(raiz, info, reloj)
+        info = limpiar(raiz, info, reloj, caras="--con-caras" not in args)
     reloj.paso(f"✓ analizado: {info['duracion']} s, {info['ancho']}x{info['alto']}, "
                f"{'con' if info['audio'] else 'sin'} sonido.\n"
                f"  La historia: unas {info['palabras_objetivo']} palabras (máximo {info['palabras_max']}).\n"
@@ -344,6 +344,14 @@ ZONAS = {"abajo": (0.66, 0.92), "arriba": (0.04, 0.30)}
 UMBRAL = 1000
 TAPAR_DESDE = 0.3  # una marca que está más del 30 % del video no se corta (se iría el video): se difumina
 FINAL_MAX = 0.25   # del final se corta como mucho la cuarta parte del video
+# Rostros: YuNet (OpenCV, `modelos/`), a 5 cuadros por segundo y 360 px de ancho. Una cara de verdad da de 0,80 a 0,93
+# y dura; un tazón o una mano dan destellos de 0,6-0,8 en uno o dos cuadros, que `tramos_de` (3 de 5) descarta.
+CARAS_MODELO = Path(__file__).resolve().parents[1] / "modelos" / "face_detection_yunet_2023mar.onnx"
+CARA_PUNTAJE = 0.8  # para que cuente como cara
+CARA_DEBIL = 0.6    # pegado a una cara ya encontrada, basta esto (la misma persona de lado o agachada da 0,66-0,75)
+CARA_MARGEN = 0.3   # sin cambio de plano cerca, se corta además 0,3 s antes y después, para que no asome media cara
+CARA_PLANO = 2.0    # si hay un cambio de plano a menos de 2 s, el corte llega hasta él
+PLANO_DIF = 40      # diferencia media entre cuadros (gris, 0-255) que marca un cambio de plano
 
 
 def leer_cuadros(video: Path, franja: tuple[float, float], fps: int = 10, desde: float = 0.0):
@@ -434,11 +442,78 @@ def final_sobrante(video: Path, dura: float) -> float | None:
     return round(corte, 2) if dura - corte >= 0.3 else None
 
 
-def detectar(video: Path, reloj: Reloj) -> dict:
-    """Lo que hay que quitar o tapar del video entero: subtítulos y letras de paso (se cortan), marcas fijas (se
-    difuminan) y el relleno del final (se corta)."""
+def caras_de(video: Path, dura: float) -> list[list[float]] | None:
+    """Los tramos donde sale el rostro de una persona (de frente o de lado), con su margen. None si no hay detector."""
+    import numpy as np
+    try:
+        import cv2
+        if not CARAS_MODELO.exists() or not hasattr(cv2, "FaceDetectorYN"):
+            return None
+    except ImportError:
+        return None
+    m = medir(video)
+    ancho = 360
+    alto = int(round(m["alto"] * ancho / m["ancho"] / 2)) * 2
+    crudo = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-vf",
+                            f"fps=5,scale={ancho}:{alto},format=bgr24", "-f", "rawvideo", "-"],
+                           capture_output=True, check=True).stdout
+    cuadros = np.frombuffer(crudo, np.uint8).reshape(-1, alto, ancho, 3)
+    det = cv2.FaceDetectorYN.create(str(CARAS_MODELO), "", (ancho, alto), CARA_DEBIL, 0.3, 50)
+    puntaje = []
+    for c in cuadros:
+        _, vistas = det.detect(np.ascontiguousarray(c))
+        puntaje.append(0.0 if vistas is None else float(vistas[:, -1].max()))
+    # Cambios de plano: la diferencia media entre cuadros seguidos (en gris, chico) salta de ~12 a 45-80.
+    gris = cuadros[:, ::4, ::4].mean(axis=3)
+    dif = np.abs(np.diff(gris, axis=0)).mean(axis=(1, 2))
+    nuevo = {i + 1 for i, x in enumerate(dif) if x > PLANO_DIF}  # cuadros que abren un plano
+    planos = sorted(k / 5 for k in nuevo)
+    n, tramos = len(puntaje), []
+    for a, b in tramos_de([p >= CARA_PUNTAJE for p in puntaje], fps=5):
+        # Se alarga mientras la cara siga ahí con menos puntaje (de lado, agachado), con huecos de hasta 2 cuadros.
+        i, j = int(round(a * 5)), min(n - 1, int(round(b * 5)))
+        while i < j and puntaje[i] < CARA_PUNTAJE:  # `tramos_de` deja margen: se vuelve al primer y último cuadro
+            i += 1
+        while j > i and puntaje[j] < CARA_PUNTAJE:
+            j -= 1
+        # Sin pasar de un cambio de plano: lo débil del plano siguiente ya es otra cosa (un tazón, una tetera).
+        while (i > 0 and i not in nuevo
+               and any(puntaje[k] >= CARA_DEBIL for k in range(max(0, i - 3), i)
+                       if not any(m in nuevo for m in range(k + 1, i + 1)))):
+            i -= 1
+        while (j < n - 1 and j + 1 not in nuevo
+               and any(puntaje[k] >= CARA_DEBIL for k in range(j + 1, min(n, j + 4))
+                       if not any(m in nuevo for m in range(j + 1, k + 1)))):
+            j += 1
+        a, b = i / 5, (j + 1) / 5
+        # Y llega hasta el cambio de plano si está cerca: el plano con la persona se va entero.
+        antes = [p for p in planos if a - CARA_PLANO <= p <= a + 0.2]
+        despues = [p for p in planos if b - 0.01 <= p <= b + CARA_PLANO]
+        a = max(antes) - 0.2 if antes else a - CARA_MARGEN
+        b = min(despues) if despues else b + CARA_MARGEN
+        tramos.append([round(max(0.0, a), 2), round(min(dura, b), 2)])
+    juntos = []
+    for a, b in tramos:
+        if juntos and a <= juntos[-1][1] + 0.3:
+            juntos[-1][1] = max(juntos[-1][1], b)
+        else:
+            juntos.append([a, b])
+    return juntos
+
+
+def detectar(video: Path, reloj: Reloj, caras: bool = True) -> dict:
+    """Lo que hay que quitar o tapar del video entero: rostros de personas, subtítulos y letras de paso (se cortan),
+    marcas fijas (se difuminan) y el relleno del final (se corta)."""
     dura = medir(video)["duracion"]
-    cortar, tapar = [], []
+    cortar, tapar, con_cara = [], [], []
+    if caras:
+        reloj.paso("busco rostros de personas…")
+        con_cara = caras_de(video, dura)
+        if con_cara is None:
+            reloj.paso("⚠ sin detector de rostros (falta OpenCV o modelos/face_detection_yunet_2023mar.onnx): "
+                       "no se cortan las caras.")
+            con_cara = []
+        cortar += con_cara
     for zona, franja in ZONAS.items():
         reloj.paso(f"busco letras y marcas {zona}…")
         cuadros, y0, escala = leer_cuadros(video, franja)
@@ -471,7 +546,7 @@ def detectar(video: Path, reloj: Reloj) -> dict:
             juntos.append([a, b])
     if final is not None and juntos and juntos[-1][1] >= dura - 0.01:
         final = juntos[-1][0]
-    return {"duracion": dura, "cortar": juntos, "tapar": tapar, "final": final}
+    return {"duracion": dura, "cortar": juntos, "tapar": tapar, "final": final, "caras": con_cara}
 
 
 def sin_recortar(raiz: Path, info: dict) -> Path:
@@ -543,7 +618,7 @@ def hojas_limpieza(raiz: Path, entero: Path, d: dict) -> list[str]:
                 rot.append("se corta")
         node("hoja.mjs", entero, raiz / "revision" / "limpieza-cortes.png", "--t", ",".join(map(str, ts)),
              "--rotulos", "|".join(rot), "--columnas", 8, "--ancho", 160)
-        hechas.append("revision/limpieza-cortes.png (deben verse letras, marcas, negro o un cartel)")
+        hechas.append("revision/limpieza-cortes.png (deben verse rostros, letras, marcas, negro o un cartel)")
         sin, antes = [], 0.0
         for a, b in cortes + [[d["duracion"], d["duracion"]]]:
             if a - antes > 1.5:
@@ -552,7 +627,7 @@ def hojas_limpieza(raiz: Path, entero: Path, d: dict) -> list[str]:
         if sin:
             node("hoja.mjs", entero, raiz / "revision" / "limpieza-queda.png", "--t", ",".join(map(str, sin[:24])),
                  "--columnas", 8, "--ancho", 160)
-            hechas.append("revision/limpieza-queda.png (no deben verse letras)")
+            hechas.append("revision/limpieza-queda.png (no deben verse rostros ni letras)")
     if d["tapar"]:
         editado = raiz / "fuentes" / "editado.mp4"
         largo = medir(editado)["duracion"]
@@ -563,17 +638,22 @@ def hojas_limpieza(raiz: Path, entero: Path, d: dict) -> list[str]:
     return hechas
 
 
-def limpiar(raiz: Path, info: dict, reloj: Reloj) -> dict:
+def limpiar(raiz: Path, info: dict, reloj: Reloj, caras: bool = True) -> dict:
     entero = sin_recortar(raiz, info)
-    d = detectar(entero, reloj)
+    d = detectar(entero, reloj, caras)
     guardar(raiz / "revision" / "limpieza.json", d)
     info = aplicar(raiz, info, d["cortar"], d["tapar"], reloj)
     if not d["cortar"] and not d["tapar"]:
-        reloj.paso("✓ limpio: sin letras, marcas ni relleno al final.")
+        reloj.paso("✓ limpio: sin rostros, letras, marcas ni relleno al final.")
         return info
     quitado = sum(b - a for a, b in d["cortar"])
     lineas = [f"✓ limpieza: {len(d['cortar'])} cortes ({quitado:.1f} s) y {len(d['tapar'])} marcas difuminadas; "
               f"el video pasa de {d['duracion']} s a {info['duracion']} s."]
+    if d["caras"]:
+        lineas.append("  Rostros cortados: " + ", ".join(f"{a}-{b} s" for a, b in d["caras"])
+                      + f" ({sum(b - a for a, b in d['caras']):.1f} s).")
+    if quitado > d["duracion"] / 2:
+        lineas.append("  ⚠ La limpieza se lleva más de la mitad del video: pregunta al usuario antes de seguir.")
     if d["final"] is not None:
         lineas.append(f"  El final desde el segundo {d['final']} era relleno (negro, cartel o letras): cortado.")
     for t in d["tapar"]:
@@ -745,7 +825,7 @@ def main() -> None:
         analizar(raiz, args[1:])
     elif args[:1] == ["limpiar"]:
         info = json.loads((raiz / "revision" / "analisis.json").read_text(encoding="utf-8"))
-        limpiar(raiz, info, Reloj(raiz))
+        limpiar(raiz, info, Reloj(raiz), caras="--con-caras" not in args)
     elif args[:1] == ["persona"]:
         persona(raiz, args[1:])
     elif args[:1] == ["recortar"]:

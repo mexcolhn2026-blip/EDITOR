@@ -7,6 +7,8 @@ o YouTube, todo con código y sin gastar créditos.
 
 1. **Analiza el video:** cuánto dura, qué se dice en él y quién sale (hombre o mujer).
 2. **Lo limpia solo:**
+   - corta los planos donde sale el rostro de una persona (de frente o de lado), para que ninguna cara quede en el
+     video; las manos sí se quedan (detector YuNet de OpenCV, en la computadora; `--con-caras` para dejarlas);
    - corta los pedacitos con letras quemadas (subtítulos en otro idioma, títulos, avisos) y sigue con el resto;
    - difumina las marcas de agua fijas (un @usuario o un logo de texto que está casi todo el video);
    - corta el final si acaba en negro, en un cartel quieto, en logos, signos o letras chinas.
@@ -25,12 +27,13 @@ o YouTube, todo con código y sin gastar créditos.
 |---|---|
 | `video-narrado/SKILL.md` | Las instrucciones de la skill, paso a paso |
 | `video-narrado/scripts/hacer.py` | El script que hace todo: `analizar`, `persona`, `limpiar`, `recortar` y el video final |
+| `video-narrado/modelos/face_detection_yunet_2023mar.onnx` | El detector de rostros (YuNet, de [opencv_zoo](https://github.com/opencv/opencv_zoo), licencia MIT) |
 | `video-narrado/card.json` | La card del estilo para el inicio de Sloth |
 
 ## Instalación
 
 Necesita **Sloth** (usa los scripts compartidos de su carpeta `video-base`: masterizar, comprobar, portada, la hoja de
-contacto, el transcriptor y la música), además de FFmpeg, Node, Python con numpy y `edge-tts`.
+contacto, el transcriptor y la música), además de FFmpeg, Node, Python con numpy, `opencv-python` (5 o más nuevo) y `edge-tts`.
 
 1. Copia la carpeta `video-narrado` a la carpeta `skills` de Sloth, junto a `video-base`.
 2. Añade el contenido de `card.json` al arreglo de `data/tus-cards.json` de Sloth.
