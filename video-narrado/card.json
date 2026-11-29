@@ -1,0 +1,58 @@
+{
+  "id": "video-narrado",
+  "title": "Video narrado (EDITOR)",
+  "description": "Tu video limpio (sin subtítulos, marcas ni relleno al final), con una historia inventada y narrada con la voz del sexo de quien sale, subtítulos animados arriba y su portada, liviano y sin gastar créditos.",
+  "skill": "video-narrado",
+  "version": "2.0",
+  "basadoEn": "video-documental",
+  "icon": "claqueta",
+  "guia": {
+    "das": "Tu video en la carpeta del proyecto y, si quieres, el tono o la idea de la historia.",
+    "entrega": "El mismo video limpio y narrado de principio a fin, vertical u horizontal, con subtítulos animados arriba, portada y un archivo liviano.",
+    "ejemplo": "Inventa una historia de misterio para el video de mi perro en la playa.",
+    "herramientas": [
+      "codigo"
+    ],
+    "agentes": [
+      "claude"
+    ]
+  },
+  "musica": true,
+  "etapas": [
+    {
+      "nombre": "Tu video",
+      "listo": "fuentes/original.*",
+      "espera": "Pon tu video en la carpeta del proyecto.",
+      "fase": "idea"
+    },
+    {
+      "nombre": "Análisis y limpieza",
+      "listo": "revision/hoja-original.png",
+      "fase": "idea"
+    },
+    {
+      "nombre": "Historia",
+      "listo": "guion.md",
+      "copiar": true,
+      "fase": "guion"
+    },
+    {
+      "nombre": "Voz",
+      "listo": "fuentes/voz/original.wav",
+      "fase": "sonido"
+    },
+    {
+      "nombre": "Video",
+      "listo": "out/!(render*|borrador*|_*).mp4",
+      "fase": "video"
+    },
+    {
+      "nombre": "Portada",
+      "listo": "portada.png",
+      "fase": "entrega"
+    }
+  ],
+  "voz": {
+    "propia": "Voz de edge-tts"
+  }
+}
