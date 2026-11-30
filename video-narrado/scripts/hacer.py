@@ -4,6 +4,7 @@ portada. Se corre desde la carpeta del proyecto (la de `Carpeta:`), con el `pyth
 
     python <skill>/scripts/hacer.py analizar [--video <ruta>] [--sin-limpiar] [--con-caras]
     python <skill>/scripts/hacer.py persona mujer|hombre|nadie
+    python <skill>/scripts/hacer.py narrador mujer|hombre|abuelo|abuela [--tema <tema>]
     python <skill>/scripts/hacer.py limpiar [--con-caras]
     python <skill>/scripts/hacer.py recortar --quitar <a-b,c-d,…|ninguno> [--sin-tapar]
     python <skill>/scripts/hacer.py --formato vertical|horizontal [--edge <voz> [--voz-distinta] | --audio <archivo>]
@@ -42,7 +43,38 @@ VIDEOS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 TAMANOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080)}
 EDGE_VOZ = "es-MX-JorgeNeural"
 VOCES = {"mujer": "es-MX-DaliaNeural", "hombre": "es-MX-JorgeNeural", "nadie": None}
-PALABRAS_POR_SEGUNDO = 2.5
+# Quién narra (lo elige el usuario): voz de edge-tts, su sexo, y cuánto más lenta y grave va. Edge no tiene voces de
+# ancianos: el abuelo y la abuela son Jorge y Dalia más lentos y graves, con un temblor leve (vibrato de ffmpeg).
+NARRADORES = {
+    "mujer": {"voz": "es-MX-DaliaNeural", "sexo": "mujer", "rate": 0, "pitch": 0, "temblor": 0.0},
+    "hombre": {"voz": "es-MX-JorgeNeural", "sexo": "hombre", "rate": 0, "pitch": 0, "temblor": 0.0},
+    "abuelo": {"voz": "es-MX-JorgeNeural", "sexo": "hombre", "rate": -14, "pitch": -14, "temblor": 0.07},
+    "abuela": {"voz": "es-MX-DaliaNeural", "sexo": "mujer", "rate": -12, "pitch": -12, "temblor": 0.07},
+}
+# Emociones del guion (`[triste] …`): cuánto cambia la velocidad (%), el tono (Hz) y el volumen (%), y el silencio que
+# deja después (s). Los altos y bajos salen de pasar de una a otra; cada tramo dura hasta la siguiente marca.
+EMOCIONES = {
+    "normal":   (0, 0, 0, 0.25),
+    "calma":    (-6, -2, -5, 0.35),
+    "ternura":  (-8, 2, -8, 0.35),
+    "triste":   (-14, -6, -12, 0.5),
+    "susurro":  (-10, -4, -35, 0.4),
+    "tension":  (-8, -3, -5, 0.45),
+    "miedo":    (6, 5, -10, 0.3),
+    "terror":   (10, 8, 5, 0.3),
+    "emocion":  (8, 6, 8, 0.2),
+    "enojo":    (8, 2, 20, 0.25),
+    "grito":    (12, 10, 30, 0.3),
+    "ironia":   (-4, 3, 0, 0.35),
+    "sorpresa": (0, 10, 12, 0.4),
+    "giro":     (-10, -4, 5, 0.7),
+    "remate":   (-12, -5, 0, 0.6),
+}
+SINONIMOS = {"tensión": "tension", "suspenso": "tension", "emoción": "emocion", "alegria": "emocion",
+             "alegría": "emocion", "ironía": "ironia", "secreto": "susurro", "rabia": "enojo", "llanto": "triste",
+             "nostalgia": "ternura", "panico": "terror", "pánico": "terror"}
+MARCA = re.compile(r"\[pausa(?:\s+([\d.,]+))?\]|\[([^\]]+)\]", re.IGNORECASE)  # 1: segundos de pausa; 2: emoción
+PALABRAS_POR_SEGUNDO = 2.1  # con emociones y pausas la voz va más despacio que plana (2,5)
 INICIO = 0.4  # la voz entra a los 0,4 s
 COLA = 0.8    # y el video sigue 0,8 s después de la última palabra
 LENTO_MAX = 1.3  # si la voz no cabe, el video se alarga hasta un 30 % más lento
@@ -172,28 +204,81 @@ def leer_guion(raiz: Path) -> tuple[str, str]:
             titulo = titulo or s.lstrip("#").strip()
         elif s:
             partes.append(s)
-    texto = re.sub(r"\s+", " ", " ".join(partes)).strip()
+    crudo = re.sub(r"\s+", " ", " ".join(partes)).strip()
+    texto = re.sub(r"\s+", " ", MARCA.sub(" ", crudo)).strip()
     if not titulo or not texto:
         sys.exit("✗ guion.md lleva `# Título` en la primera línea y la historia debajo.")
     return titulo, texto
 
 
-def voz_edge(raiz: Path, texto: str, voz: str, velocidad: str, reloj: Reloj) -> Path:
-    """edge-tts, guardada mientras no cambien el guion, la voz o la velocidad."""
+def tramos_del_guion(raiz: Path) -> list[dict]:
+    """La historia en tramos con su emoción: `[triste] Nunca volvió.` va triste hasta la siguiente marca; `[pausa]`
+    (o `[pausa 1.5]`) deja un silencio. Sin marcas, un solo tramo normal."""
+    lineas = [s.strip() for s in (raiz / "guion.md").read_text(encoding="utf-8").splitlines()]
+    crudo = re.sub(r"\s+", " ", " ".join(s for s in lineas if s and not s.startswith("#"))).strip()
+    tramos, emo, pos = [], "normal", 0
+    for m in list(MARCA.finditer(crudo)) + [None]:
+        trozo = crudo[pos:m.start() if m else len(crudo)].strip()
+        if trozo:
+            tramos.append({"emo": emo, "texto": trozo, "pausa": 0.0})
+        if m is None:
+            break
+        pos = m.end()
+        if m.group(2) is None:  # [pausa] o [pausa n]
+            n = float((m.group(1) or "0.8").replace(",", "."))
+            if tramos:
+                tramos[-1]["pausa"] += n
+            continue
+        nombre = m.group(2).strip().lower()
+        nombre = SINONIMOS.get(nombre, nombre)
+        if nombre not in EMOCIONES:
+            sys.exit(f"✗ guion.md: no conozco la emoción [{m.group(2)}]. Usa una de: {', '.join(EMOCIONES)}.")
+        emo = nombre
+    return tramos
+
+
+def voz_edge(raiz: Path, tramos: list[dict], voz: str, velocidad: str, narrador: dict, reloj: Reloj) -> Path:
+    """edge-tts tramo por tramo, cada uno con su velocidad, tono y volumen según su emoción, unidos con sus silencios.
+    Cada tramo se guarda: si cambia una frase, solo se rehace esa."""
+    import hashlib
     carpeta = raiz / "fuentes" / "voz"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    mp3, marca = carpeta / "edge.mp3", carpeta / "edge.json"
-    clave = {"voz": voz, "velocidad": velocidad, "texto": texto}
-    if mp3.exists() and marca.exists() and json.loads(marca.read_text(encoding="utf-8")) == clave:
-        return mp3
-    reloj.paso(f"voz de edge-tts ({voz})…")
-    txt = carpeta / "guion.txt"
-    txt.write_text(texto, encoding="utf-8", newline="\n")
+    (carpeta / "tramos").mkdir(parents=True, exist_ok=True)
+    wav, marca = carpeta / "edge.wav", carpeta / "edge.json"
+    clave = {"voz": voz, "velocidad": velocidad, "narrador": narrador, "tramos": tramos}
+    if wav.exists() and marca.exists() and json.loads(marca.read_text(encoding="utf-8")) == clave:
+        return wav
+    reloj.paso(f"voz de edge-tts ({voz}, {len(tramos)} tramos con emoción)…")
     edge = shutil.which("edge-tts")
     cmd = [edge] if edge else [sys.executable, "-m", "edge_tts"]
-    correr(*cmd, "--voice", voz, f"--rate={velocidad}", "--file", txt, "--write-media", mp3)
+    base = int(re.sub(r"[^\d-]", "", velocidad) or 0) + narrador["rate"]
+    partes = []
+    for i, t in enumerate(tramos):
+        r, p, v, silencio = EMOCIONES[t["emo"]]
+        ajuste = {"rate": f"{base + r:+d}%", "pitch": f"{narrador['pitch'] + p:+d}Hz", "volume": f"{v:+d}%"}
+        nombre = hashlib.sha1(json.dumps([voz, ajuste, narrador["temblor"], t["texto"]]).encode()).hexdigest()[:16]
+        pedazo = carpeta / "tramos" / f"{nombre}.wav"
+        if not pedazo.exists():
+            txt, mp3 = carpeta / "tramos" / "_t.txt", carpeta / "tramos" / "_t.mp3"
+            txt.write_text(t["texto"], encoding="utf-8", newline="\n")
+            correr(*cmd, "--voice", voz, f"--rate={ajuste['rate']}", f"--pitch={ajuste['pitch']}",
+                   f"--volume={ajuste['volume']}", "--file", txt, "--write-media", mp3)
+            filtro = "aresample=48000"
+            if narrador["temblor"]:
+                filtro += f",vibrato=f=5.5:d={narrador['temblor']}"
+            correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", mp3, "-af", filtro, "-ac", "1", pedazo)
+            txt.unlink(missing_ok=True)
+            mp3.unlink(missing_ok=True)
+        partes.append((pedazo, silencio + t["pausa"]))
+    entradas, filtros = [], []
+    for i, (pedazo, silencio) in enumerate(partes):
+        entradas += ["-i", pedazo]
+        filtros.append(f"[{i}:a]apad=pad_dur={silencio:.2f}[p{i}]")
+    une = "".join(f"[p{i}]" for i in range(len(partes)))
+    correr("ffmpeg", "-nostdin", "-v", "error", "-y", *entradas, "-filter_complex",
+           ";".join(filtros) + f";{une}concat=n={len(partes)}:v=0:a=1[a]", "-map", "[a]", "-ar", "48000", wav)
+    (carpeta / "guion.txt").write_text(" ".join(t["texto"] for t in tramos), encoding="utf-8", newline="\n")
     guardar(marca, clave)
-    return mp3
+    return wav
 
 
 # ---------------------------------------------------------------- subtítulos
@@ -692,6 +777,25 @@ def persona(raiz: Path, args: list[str]) -> None:
     print(f"✓ sale: {args[0]}. Voz: {VOCES[args[0]] or 'la que pida la historia (--edge)'}.")
 
 
+def narrador(raiz: Path, args: list[str]) -> None:
+    """Quién narra, como lo eligió el usuario (mujer, hombre, abuelo, abuela), y el tema de la historia."""
+    if not args or args[0] not in NARRADORES:
+        sys.exit("✗ hacer.py narrador mujer|hombre|abuelo|abuela [--tema <tema>]")
+    a = raiz / "revision" / "analisis.json"
+    info = json.loads(a.read_text(encoding="utf-8"))
+    info["narrador"] = args[0]
+    if opcion(args, "--tema"):
+        info["tema"] = opcion(args, "--tema")
+    guardar(a, info)
+    n = NARRADORES[args[0]]
+    aviso = ""
+    if info.get("persona") in ("mujer", "hombre") and info["persona"] != n["sexo"]:
+        aviso = f" Ojo: en el video sale {'una mujer' if info['persona'] == 'mujer' else 'un hombre'}."
+    print(f"✓ narra: {args[0]} ({n['voz']}"
+          + (f", {n['rate']} % más lento y {-n['pitch']} Hz más grave, con temblor" if n["temblor"] else "")
+          + f").{aviso}")
+
+
 # ---------------------------------------------------------------- hacer
 
 def hacer(raiz: Path, args: list[str]) -> None:
@@ -735,18 +839,23 @@ def hacer(raiz: Path, args: list[str]) -> None:
     if audio:
         conseguir(raiz, ["--audio", audio], texto, reloj)
     else:
-        # La voz va con quien sale: mujer en pantalla, voz de mujer; hombre, de hombre. Otra cosa solo a propósito.
-        quien = info.get("persona")
-        if quien is None:
-            sys.exit("✗ Falta decir quién sale en el video: hacer.py persona mujer|hombre|nadie (míralo en la hoja).")
-        debida = VOCES[quien]
-        contraria = VOCES["mujer" if quien == "hombre" else "hombre"] if debida else None
-        if edge and edge == contraria and "--voz-distinta" not in args:
-            sys.exit(f"✗ En el video sale {'un hombre' if quien == 'hombre' else 'una mujer'} y pediste la voz {edge}. "
-                     "Pregúntale al usuario; si de verdad la quiere, añade --voz-distinta.")
-        edge = edge or debida or EDGE_VOZ
-        mp3 = voz_edge(raiz, texto, edge, velocidad, reloj)
-        conseguir(raiz, ["--audio", str(mp3)], texto, reloj)
+        # Quién narra lo eligió el usuario (`narrador`). Sin eso, la voz va con quien sale: mujer en pantalla, voz de
+        # mujer; hombre, de hombre. Otra cosa solo a propósito.
+        narr = NARRADORES.get(info.get("narrador") or "")
+        if narr is None:
+            quien = info.get("persona")
+            if quien is None:
+                sys.exit("✗ Falta quién narra: hacer.py narrador mujer|hombre|abuelo|abuela (lo eligió el usuario), "
+                         "o quién sale: hacer.py persona mujer|hombre|nadie.")
+            debida = VOCES[quien]
+            contraria = VOCES["mujer" if quien == "hombre" else "hombre"] if debida else None
+            if edge and edge == contraria and "--voz-distinta" not in args:
+                sys.exit(f"✗ En el video sale {'un hombre' if quien == 'hombre' else 'una mujer'} y pediste la voz "
+                         f"{edge}. Pregúntale al usuario; si de verdad la quiere, añade --voz-distinta.")
+            narr = dict(NARRADORES["mujer" if debida == VOCES["mujer"] else "hombre"])
+        edge = edge or narr["voz"]
+        wav = voz_edge(raiz, tramos_del_guion(raiz), edge, velocidad, narr, reloj)
+        conseguir(raiz, ["--audio", str(wav)], texto, reloj)
     voz = raiz / "fuentes" / "voz" / "original.wav"
     ps = con_letra_del_guion(dichas(raiz, reloj), texto)
     frases(ps, raiz / "revision" / "frases.txt", reloj)
@@ -828,6 +937,8 @@ def main() -> None:
         limpiar(raiz, info, Reloj(raiz), caras="--con-caras" not in args)
     elif args[:1] == ["persona"]:
         persona(raiz, args[1:])
+    elif args[:1] == ["narrador"]:
+        narrador(raiz, args[1:])
     elif args[:1] == ["recortar"]:
         recortar(raiz, args[1:])
     elif args and args[0] in ("-h", "--help", "ayuda"):

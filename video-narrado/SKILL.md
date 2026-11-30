@@ -1,13 +1,13 @@
 ---
 name: video-narrado
-description: EDITOR de videos narrados. Toma un video del usuario, lo analiza (cuánto dura y si quien sale es hombre o mujer), lo limpia solo (corta los planos donde sale el rostro de una persona, subtítulos y letras quemadas, difumina marcas de agua fijas y corta el relleno del final, sea negro, logos, carteles o letras chinas), inventa una historia que encaja con cada escena y la narra con una voz gratis del mismo sexo que quien sale (edge-tts), con subtítulos animados arriba, música si la pide, su portada y un archivo liviano sin perder calidad. Todo con código, sin gastar créditos. Vertical (TikTok, Reels, Shorts) u horizontal (YouTube). Úsala cuando el usuario da un video y pide narrarlo, ponerle una historia, ponerle voz, limpiarlo o «inventarle algo».
+description: EDITOR de videos narrados. Toma un video del usuario, le pregunta el tema (infidelidad, drama, escuela, suspenso o terror, otro, o su propia historia) y quién narra (mujer, hombre, abuelo o abuela), lo analiza, lo limpia solo (corta los planos donde sale el rostro de una persona, subtítulos y letras quemadas, difumina marcas de agua fijas y corta el relleno del final, sea negro, logos, carteles o letras chinas), escribe una historia de ese tema que encaja con cada escena y la narra con una voz gratis (edge-tts) que sube y baja con las emociones de cada frase, con subtítulos animados arriba, música si la pide, su portada y un archivo liviano sin perder calidad. Todo con código, sin gastar créditos. Vertical (TikTok, Reels, Shorts) u horizontal (YouTube). Úsala cuando el usuario da un video y pide narrarlo, ponerle una historia, ponerle voz, limpiarlo o «inventarle algo».
 ---
 
 # Video narrado (EDITOR)
 
-El video es del usuario; lo tuyo es mirarlo y escribir la historia. Escribes un archivo, `guion.md`, y corres tres
-comandos: `hacer.py analizar` (lo mide, lo limpia y te da la hoja), `hacer.py persona` (quién sale) y `hacer.py` (voz,
-subtítulos, mezcla, portada y comprobación). **No edites el video a mano ni escribas código**: si algo no se puede con
+El video es del usuario; lo tuyo es preguntarle qué historia quiere, mirarlo y escribirla. Escribes un archivo,
+`guion.md`, y corres cuatro comandos: `hacer.py analizar` (lo mide, lo limpia y te da la hoja), `hacer.py persona`
+(quién sale), `hacer.py narrador` (quién narra) y `hacer.py` (voz, subtítulos, mezcla, portada y comprobación). **No edites el video a mano ni escribas código**: si algo no se puede con
 las opciones de `hacer.py`, díselo al usuario.
 
 **Sin créditos.** Todo sale de código que corre en la computadora: FFmpeg, edge-tts (voz gratis, sin cuenta), el
@@ -20,6 +20,17 @@ carpeta del proyecto.
 
 ## Pasos
 
+0. **Preguntar la historia y la voz.** En cuanto el usuario comparte un video, antes de nada, pregúntale con
+   `AskUserQuestion` (una sola llamada, dos preguntas), salvo lo que su mensaje ya diga:
+   - **Tema** (`header: "Tema"`): «¿Qué tipo de historia le pongo?», con las opciones **Infidelidad (Recomendado)**
+     (la que más usa), **Drama**, **Escuela** (profesores malos o buenos) y **Suspenso o terror**. En la descripción
+     de cada una, una línea de qué trata (ver «Temas»). El usuario puede escribir en «Other» otro tema (comedia,
+     romance, venganza, misterio, miedo, familia…) o su propia historia o idea, entera o a medias: si la escribe,
+     síguela y continúala, sin cambiarle lo que ya decidió.
+   - **Voz** (`header: "Voz"`): «¿Quién narra?», con **Mujer**, **Hombre**, **Abuelo** y **Abuela**.
+   Si el mensaje ya trae el tema o la historia, pregunta solo la voz, y al revés. Si trae los dos, no preguntes.
+   Apunta el resultado con `hacer.py narrador <mujer|hombre|abuelo|abuela> --tema "<tema>"` en cuanto exista la
+   carpeta del proyecto (tras `analizar`). Listo cuando sabes el tema (o la historia del usuario) y quién narra.
 1. **Analizar y limpiar.** El proyecto es `<skill>/../../trabajo/<Carpeta>`, con el nombre exacto de la línea
    `Carpeta:` del mensaje (sin ella, `narrado-<tema corto>`). El video llega de una de tres formas: el usuario lo puso
    en esa carpeta, dio su ruta en el mensaje, o está en otra carpeta que nombró. Entra a la carpeta del proyecto
@@ -45,35 +56,43 @@ carpeta del proyecto.
    del video entero, de `revision/limpieza.json`), o `--quitar ninguno` para el video entero. Si la limpieza se lleva
    más de la mitad del video, díselo al usuario y pregúntale si sigue antes de escribir la historia.
    Listo cuando sale «✓ analizado» y las hojas de limpieza están bien.
-2. **Quién sale.** Abre `revision/hoja-original.png` (un cuadro cada pocos segundos, con su tiempo) y mira quién sale
-   (ya sin caras: decide por las manos, la ropa o las caras que viste en `limpieza-cortes.png`):
+2. **Quién sale y quién narra.** Abre `revision/hoja-original.png` (un cuadro cada pocos segundos, con su tiempo) y
+   mira quién sale (ya sin caras: decide por las manos, la ropa o las caras que viste en `limpieza-cortes.png`):
    manos, cara, uñas pintadas, tacones, vestido o ropa de mujer → `hacer.py persona mujer`; manos, cara, barba o ropa
-   de hombre → `hacer.py persona hombre`; nadie (solo comida, paisaje, animales) → `hacer.py persona nadie`. Con eso se
-   elige la voz: mujer, Dalia (`es-MX-DaliaNeural`); hombre, Jorge (`es-MX-JorgeNeural`). La historia va en esa voz
-   (si narra un hombre, «un nieto», no «una nieta»). Si salen los dos, el que más se ve o el que hace la acción.
-   Listo cuando `persona` dice quién sale y qué voz va.
+   de hombre → `hacer.py persona hombre`; nadie (solo comida, paisaje, animales) → `hacer.py persona nadie`. Luego
+   `hacer.py narrador <la voz que eligió> --tema "<tema>"`. Las voces:
+   - **Mujer**: Dalia (`es-MX-DaliaNeural`). **Hombre**: Jorge (`es-MX-JorgeNeural`).
+   - **Abuelo**: Jorge un 14 % más lento y 14 Hz más grave, con un temblor leve. **Abuela**: Dalia igual (12 % y 12 Hz).
+   La historia va en la voz y la edad de quien narra (si narra un hombre, «un nieto», no «una nieta»; si narra la
+   abuela, habla de sus nietos, de antes, de su marido). Si quien narra no es del sexo de quien sale (eligió Mujer y
+   en pantalla salen manos de hombre), dilo en una línea al entregar, pero sigue: lo eligió el usuario. Sin
+   `narrador` (no se le preguntó), la voz va con quien sale.
+   Listo cuando `persona` dice quién sale y `narrador` qué voz va.
 3. **Mirar las escenas.** En la misma hoja y en `revision/analisis.json` (dura, si tiene sonido y, en `habla`, lo que
    se dice), apunta qué pasa en cada tramo y en qué segundo cambia la escena. No abras cuadros sueltos: la hoja basta.
    Listo cuando puedes contar el video en una frase por escena, con sus segundos.
-4. **La historia.** Invéntala tú, salvo que el usuario dé una idea o un tono (misterio, comedia, cuento, documental de
-   animales, drama de telenovela…; sin tono, el que mejor le quede a lo que se ve). Reglas:
+4. **La historia.** Del tema que eligió (ver «Temas») o de la historia que escribió, que continúas tú. Reglas:
    - Que encaje con la imagen: cada frase habla de lo que se ve en ese tramo y en ese orden. Si la escena cambia a los
-     4 s, la frase de esa escena empieza por ahí. Reparte las palabras según lo que dura cada escena (unas 2,4 por
-     segundo): una escena de 12 s pide unas 29 palabras; una de 3 s, una frase corta.
+     4 s, la frase de esa escena empieza por ahí. Reparte las palabras según lo que dura cada escena (unas 2 por
+     segundo): una escena de 12 s pide unas 24 palabras; una de 3 s, una frase corta.
    - Un gancho en la primera frase, algo que pasa en medio y un final que cierra o deja con ganas.
    - Del largo justo: unas `palabras_objetivo` de `analisis.json`, nunca más de `palabras_max`. Si sobra, el video va
      hasta un 30 % más lento para que quepa, y más que eso no deja.
    - Frases cortas, palabras de todos los días, cifras en letra. Es una historia inventada: no la cuentes como un hecho
      real sobre personas reales que salgan en el video.
-   - Si el usuario pide una voz que no va con quien sale (voz de mujer y en pantalla cocina un hombre), pregúntale
-     antes de seguir, en una línea: suena raro y casi siempre se equivocó al pedirla.
-   `guion.md`: `# Título de dos a cinco palabras` (va en la portada) y la historia en párrafos, sin nada más.
-   Listo cuando `guion.md` está escrito y cabe en las palabras.
+   - Lo íntimo o fuerte (fotos atrevidas, una amante, sangre, un fantasma) se sugiere, nunca se describe con detalle:
+     el video va a redes.
+   - **Con emociones**, para que la voz suba y baje como una narración de verdad: pon una marca entre corchetes donde
+     cambia el ánimo, y vale hasta la siguiente (ver «La voz con emociones»). Cambia de emoción cada una o dos frases,
+     siguiendo la historia: calma al presentar, tensión cuando algo se tuerce, susurro en lo secreto, `[pausa]` antes
+     del giro, el giro despacio y con peso, y el remate. Nunca la misma marca en todo el guion.
+   `guion.md`: `# Título de dos a cinco palabras` (va en la portada) y la historia en párrafos, con sus marcas, sin nada
+   más. Listo cuando `guion.md` está escrito, marcado y cabe en las palabras.
 5. **Voz, montaje y portada.** Desde la carpeta del proyecto:
    `python <skill>/scripts/hacer.py --formato <vertical|horizontal> [--musica] [--portada-t <segundo>]`
-   - La voz sale sola de `persona`. Otra del mismo sexo con `--edge` (`es-CO-GonzaloNeural`, `es-US-AlonsoNeural`;
-     `es-CO-SalomeNeural`, `es-US-PalomaNeural`); una del otro sexo solo si el usuario lo confirmó, con
-     `--voz-distinta`. `--velocidad -5%` para un tono pausado o nostálgico, `+10%` más rápida. Si el usuario manda su
+   - La voz sale sola de `narrador` (o de `persona`), con las emociones de `guion.md`. Otra voz del mismo sexo con
+     `--edge` (`es-CO-GonzaloNeural`, `es-US-AlonsoNeural`; `es-CO-SalomeNeural`, `es-US-PalomaNeural`); el abuelo o
+     la abuela siguen más lentos, graves y con temblor. `--velocidad -5%` para todo más pausado, `+10%` más rápido. Si el usuario manda su
      propia grabación del guion, `--audio <archivo>` (en cada corrida que siga).
    - `--original <0 a 1>`: cuánto se oye el sonido original bajo la voz (0,2 si no se dice; 0,35 si son sonidos que
      valen la pena, como cocina o naturaleza). Si en el video hablan en otro idioma, `--original 0` y `--musica`.
@@ -96,7 +115,7 @@ carpeta del proyecto.
    marca la hoja) y que la portada no tape lo importante. El audio no lo oyes: la comprobación da las cifras y WhisperX
    ya confirmó qué se dice. Listo cuando la hoja y la portada se ven bien.
 8. **Entregar.** Dile al usuario dónde está `out/<Carpeta>.mp4` (y cuánto pesa) y la portada, qué limpió (cuántos
-   segundos cortó y por qué, qué difuminó), quién sale y con qué voz salió, el título y la historia en dos líneas, y qué
+   segundos cortó y por qué, qué difuminó), quién sale y quién narra, el tema, el título y la historia en dos líneas, y qué
    no pudiste comprobar (el audio, de oído). Si dio una carpeta suya, copia ahí el video, la portada y `guion.md`.
 
 ## Peso y calidad
@@ -105,10 +124,64 @@ El video final va en H.264 con x264 a calidad constante 26 (`CRF` en `hacer.py`)
 que ya vienen comprimidos, se ve igual que a más calidad y pesa unas tres veces menos (un video de 3 minutos, de
 365 MB a 115 MB). La portada se le pega sin recodificar. No subas la calidad salvo que el usuario la pida.
 
+## La voz con emociones
+
+edge-tts no actúa, así que `hacer.py` dice cada tramo con su propia velocidad, tono y volumen, y deja un silencio
+después: de ahí salen los altos y bajos. La marca va entre corchetes, antes de la frase, y vale hasta la siguiente:
+
+```
+[calma] Tengo treinta y cinco años y una esposa que me quiere.
+[tension] Hasta que llegó ese mensaje. [susurro] Ojalá ella nunca se entere. [pausa]
+[giro] En la mesa para dos no estaba ella. Estaba mi esposa.
+```
+
+| Marca | Cómo suena | Para |
+|---|---|---|
+| `[normal]` | como viene | contar sin más |
+| `[calma]` | algo lenta y baja | presentar, recordar |
+| `[ternura]` | lenta, suave, un poco aguda | la familia, los nietos, el amor |
+| `[triste]` | lenta, grave y baja | una pérdida, una culpa |
+| `[susurro]` | lenta y muy baja | lo secreto, lo que nadie debe saber |
+| `[tension]` | lenta y grave | cuando algo se tuerce, el suspenso |
+| `[miedo]` | rápida, aguda y baja | el miedo que crece |
+| `[terror]` | más rápida y aguda | el susto, lo que aparece |
+| `[emocion]` | rápida y aguda | la alegría, la ilusión |
+| `[enojo]` | rápida y fuerte | la rabia, el reclamo |
+| `[grito]` | muy rápida, aguda y fuerte | un grito, un estallido (poco) |
+| `[ironia]` | algo lenta, un poco aguda | burla, lo que se dice sin decir |
+| `[sorpresa]` | aguda y fuerte | un descubrimiento |
+| `[giro]` | lenta, grave y con silencio después | la revelación |
+| `[remate]` | la más lenta y grave | la última frase |
+
+También valen `[suspenso]` (= tension), `[secreto]` (= susurro), `[nostalgia]` (= ternura), `[rabia]`, `[pánico]`.
+`[pausa]` deja 0,8 s de silencio; `[pausa 1.5]`, los segundos que digas. Las marcas no salen en los subtítulos. Una
+marca que no existe para el script con un ✗. Cada tramo se guarda: si cambias una frase, solo se rehace esa.
+
+## Temas
+
+El que eligió el usuario en el paso 0. Lo que se ve en el video sigue mandando: el tema se cuenta a través de esas
+escenas (la huerta es donde él piensa; la receta es la que cocinaba la noche que…).
+
+- **Infidelidad** (la más pedida). En primera persona: quien engaña, quien es engañado o quien lo descubre. Un gancho
+  que confiesa («Tengo treinta y cinco años, una esposa que me quiere…»), la tentación o las pistas una por escena
+  (un mensaje de WhatsApp, un perfume, una mentira de horario, fotos que no debió ver), la duda y el plan, y en el
+  último cuarto un giro que nadie esperaba (la amante era una prueba, la esposa ya lo sabía, el que engañaba era
+  otro). Cierra con una frase seca o que pida la parte 2. Emociones: calma, tensión, susurro, giro, remate.
+- **Drama**. Una familia o una pareja con un dolor (una deuda, una enfermedad, un hijo que se fue, una herencia), una
+  decisión difícil y un final que pega. Emociones: ternura, triste, enojo, giro.
+- **Escuela**. Un alumno, un papá o un profesor cuenta a un maestro malo (injusto, que humilla, que pide dinero) o
+  bueno (que salvó a alguien sin que nadie lo supiera), con un giro de justicia o de gratitud al final. Emociones:
+  ironía, enojo, ternura, sorpresa, remate.
+- **Suspenso o terror**. Algo raro que va creciendo, un detalle por escena (un ruido, una puerta, alguien que no
+  debería estar), y un final que asusta o deja la duda. Miedo es más suave (lo que inquieta); terror, más fuerte (lo
+  que aparece). Emociones: calma al inicio, tensión, susurro, miedo, terror, pausa, giro.
+- **Otro tema o la historia del usuario**. Comedia, romance, venganza, misterio… con el mismo esqueleto (gancho,
+  algo que pasa, giro, cierre). Si escribió su historia, respeta lo que decidió y continúala hasta un final.
+
 ## Historias de serie
 
-Si el usuario pide una de estas, la historia sigue su molde en vez de inventarse al azar. Lo que se ve en el video
-sigue mandando: el molde se cuenta a través de esas escenas.
+Moldes que el usuario ya pidió por nombre. Lo que se ve en el video sigue mandando: el molde se cuenta a través de
+esas escenas.
 
 - **La esposa que no hace drama** («la del marido infiel», «la esposa engañada», «otra de la infiel»). Voz de mujer,
   en primera persona, tono irónico y tranquilo, nunca llorón. Arranca con el gancho del descubrimiento («El día que
@@ -116,8 +189,8 @@ sigue mandando: el molde se cuenta a través de esas escenas.
   labial del color del tomate, un mensaje, un perfume, recibos de hotel, la otra en redes) y lo que podría hacer y no
   hace. En el último cuarto, el giro: todo lo que él paga (la casa, la camioneta, la tarjeta) y el motivo para no
   hacerle dramas: el marido tiene mucho dinero. Cierra con una frase seca que da risa («El drama es para las que pagan
-  sus propias cuentas»). Cambia las pistas y los remates en cada video; que no se repita ninguno. Si en el video sale
-  un hombre, pregunta antes (paso 4).
+  sus propias cuentas»). Cambia las pistas y los remates en cada video; que no se repita ninguno. Narra una mujer (o la
+  abuela, si la eligió).
 - **La receta del abuelo** (recuerdos, «la receta que preparaba mi abuelo»). Quien narra recuerda a su abuelo
   cocinando esa receta; cada paso de la receta, con lo que se ve, va unido a un recuerdo de él. Tono tierno, sin
   dramatismo. Si sale un hombre cocinando, la historia lo vuelve el abuelo en el recuerdo.
