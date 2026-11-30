@@ -12,16 +12,16 @@ portada. Se corre desde la carpeta del proyecto (la de `Carpeta:`), con el `pyth
                                     [--subtitulos arriba|abajo | --sin-subtitulos] [--portada-t <segundo>]
                                     [--desde <segundo>]
 
-`analizar` copia el video a `fuentes/original.<ext>`, lo mide, transcribe lo que se dice en él y lo limpia (`limpiar`):
-corta los tramos donde sale el rostro de una persona (YuNet, salvo `--con-caras`), los subtítulos y letras de paso (arriba o abajo), difumina las marcas fijas y corta el relleno del final (negro,
-un cartel quieto, logos o letras). Deja `fuentes/editado.mp4` si cambió algo, la hoja de lo que queda en
-`revision/hoja-original.png`, las hojas para comprobar la limpieza y `revision/analisis.json` con cuántas palabras
-caben. `persona` apunta quién sale, y con eso se elige la voz.
+`analizar` copia el video a `fuentes/original.<ext>`, lo mide y lo limpia (`limpiar`): corta los tramos donde sale el
+rostro de una persona (YuNet, salvo `--con-caras`), los subtítulos y letras de paso (arriba o abajo), difumina las
+marcas fijas y corta el relleno del final (negro, un cartel quieto, logos o letras). Deja `fuentes/editado.mp4` si
+cambió algo, la hoja de lo que queda en `revision/hoja-original.png`, las hojas para comprobar la limpieza y
+`revision/analisis.json` con cuántas palabras caben. `persona` apunta quién sale y `narrador` quién narra.
 
-Sin `analizar`, hace el video, todo con código y sin gastar créditos: la voz (edge-tts, gratis, o la grabación del
-usuario con `--audio`), las palabras con su segundo (WhisperX de Sloth), el video compuesto en el
-formato pedido, la mezcla (la voz encima del sonido original, que baja cuando habla), los subtítulos, la música si se
-pide, la portada y la comprobación. Deja `out/<carpeta>.mp4`, `portada.png` y `revision/hoja.png`.
+Sin `analizar`, hace el video, todo con código y sin gastar créditos: la voz (edge-tts, gratis, con el segundo de cada
+palabra; o la grabación del usuario con `--audio`, alineada con Whisper), el sonido original sin música ni voces, el
+video compuesto en el formato pedido, la mezcla, los subtítulos, la música sintetizada si se pide, la portada y la
+comprobación. Deja `out/<carpeta>.mp4`, `portada.png` y `revision/hoja.png`.
 
 `--original` es cuánto se oye el sonido original bajo la voz (0 lo quita; 0.2 por omisión).
 """
@@ -34,10 +34,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parents[2] / "video-base" / "scripts"
-sys.path.insert(0, str(BASE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from momentos import Reloj, duracion, guardar, opcion  # noqa: E402
+from comun import (Reloj, comprobar, correr, duracion, guardar, hoja, masterizar, normal,  # noqa: E402
+                   opcion, musica as hacer_musica, portada as hacer_portada)
 
 VIDEOS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 TAMANOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080)}
@@ -79,14 +79,6 @@ INICIO = 0.4  # la voz entra a los 0,4 s
 COLA = 0.8    # y el video sigue 0,8 s después de la última palabra
 LENTO_MAX = 1.3  # si la voz no cabe, el video se alarga hasta un 30 % más lento
 CRF = 26  # calidad de x264: con videos de celular o de redes se ve igual que a 22 y pesa un tercio menos
-
-
-def correr(*cmd, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([str(c) for c in cmd], check=True, **kw)
-
-
-def node(script: str, *args) -> None:
-    correr("node", BASE / script, *args)
 
 
 # ---------------------------------------------------------------- analizar
@@ -152,31 +144,12 @@ def analizar(raiz: Path, args: list[str]) -> None:
 
     reloj.paso("hoja de contacto del video…")
     cada = max(0.5, round(info["duracion"] / 30, 2))
-    hoja = raiz / "revision" / "hoja-original.png"
-    hoja.parent.mkdir(exist_ok=True)
-    node("hoja.mjs", destino, hoja, "--cada", cada, "--columnas", 6 if info["alto"] > info["ancho"] else 5,
-         "--ancho", 260)
+    hoja_o = raiz / "revision" / "hoja-original.png"
+    hoja(destino, hoja_o, cada=cada, columnas=6 if info["alto"] > info["ancho"] else 5, ancho=260)
     info["hoja"] = "revision/hoja-original.png"
     info["hoja_cada"] = cada
-
-    info["habla"] = ""
     if info["audio"]:
         info["volumen"] = volumen_medio(destino)
-        if info["volumen"] > -45:
-            reloj.paso("transcribo lo que se oye en el video…")
-            wav = raiz / "revision" / "audio-original.wav"
-            try:
-                correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", destino, "-vn", "-ac", "1", "-ar", "48000", wav)
-                from sloth import transcribir
-                t = transcribir(wav)
-                info["habla"] = " ".join(s["text"].strip() for s in t.get("segmentos", [])).strip()
-                info["idioma"] = t.get("idioma")
-                info["segmentos"] = [{"s": round(s["start"], 2), "e": round(s["end"], 2), "texto": s["text"].strip()}
-                                     for s in t.get("segmentos", [])]
-            except (Exception, SystemExit) as e:  # sin transcriptor la historia se escribe igual, con la hoja
-                info["habla_error"] = str(e)[:200]
-            finally:
-                wav.unlink(missing_ok=True)
     util = max(1.0, info["duracion"] - INICIO - COLA)
     info["palabras_objetivo"] = int(util * PALABRAS_POR_SEGUNDO * 0.92)
     info["palabras_max"] = int(util * LENTO_MAX * PALABRAS_POR_SEGUNDO * 0.92)
@@ -186,8 +159,7 @@ def analizar(raiz: Path, args: list[str]) -> None:
     reloj.paso(f"✓ analizado: {info['duracion']} s, {info['ancho']}x{info['alto']}, "
                f"{'con' if info['audio'] else 'sin'} sonido.\n"
                f"  La historia: unas {info['palabras_objetivo']} palabras (máximo {info['palabras_max']}).\n"
-               f"  Mira {hoja} (un cuadro cada {cada} s)"
-               + (f" y lo que se dice: «{info['habla'][:300]}»" if info["habla"] else "") + ".\n"
+               f"  Mira {hoja_o} (un cuadro cada {cada} s).\n"
                f"  Luego, quién sale: hacer.py persona mujer|hombre|nadie.")
 
 
@@ -237,38 +209,67 @@ def tramos_del_guion(raiz: Path) -> list[dict]:
     return tramos
 
 
-def voz_edge(raiz: Path, tramos: list[dict], voz: str, velocidad: str, narrador: dict, reloj: Reloj) -> Path:
+def _edge(texto: str, voz: str, ajuste: dict, mp3: Path) -> list[dict]:
+    """Un tramo con edge-tts (gratis, sin cuenta): el audio y el segundo de cada palabra (WordBoundary)."""
+    import asyncio
+    import edge_tts
+
+    async def pedir():
+        c = edge_tts.Communicate(texto, voz, rate=ajuste["rate"], pitch=ajuste["pitch"], volume=ajuste["volume"],
+                                 boundary="WordBoundary")
+        palabras = []
+        with open(mp3, "wb") as f:
+            async for trozo in c.stream():
+                if trozo["type"] == "audio":
+                    f.write(trozo["data"])
+                elif trozo["type"] == "WordBoundary":
+                    s = trozo["offset"] / 1e7
+                    palabras.append({"w": trozo["text"], "s": round(s, 3), "e": round(s + trozo["duration"] / 1e7, 3)})
+        return palabras
+
+    for intento in range(3):
+        try:
+            return asyncio.run(pedir())
+        except Exception as e:  # la red se cae a veces: dos reintentos
+            if intento == 2:
+                sys.exit(f"✗ edge-tts no respondió ({e}). ¿Hay internet?")
+    return []
+
+
+def voz_edge(raiz: Path, tramos: list[dict], voz: str, velocidad: str, narrador: dict,
+             reloj: Reloj) -> tuple[Path, list[dict]]:
     """edge-tts tramo por tramo, cada uno con su velocidad, tono y volumen según su emoción, unidos con sus silencios.
-    Cada tramo se guarda: si cambia una frase, solo se rehace esa."""
+    Devuelve la voz y el segundo de cada palabra (de edge-tts mismo, sin transcribir). Cada tramo se guarda: si
+    cambia una frase, solo se rehace esa."""
     import hashlib
     carpeta = raiz / "fuentes" / "voz"
     (carpeta / "tramos").mkdir(parents=True, exist_ok=True)
-    wav, marca = carpeta / "edge.wav", carpeta / "edge.json"
+    wav, marca, dichas = carpeta / "voz.wav", carpeta / "voz.json", carpeta / "palabras.json"
     clave = {"voz": voz, "velocidad": velocidad, "narrador": narrador, "tramos": tramos}
-    if wav.exists() and marca.exists() and json.loads(marca.read_text(encoding="utf-8")) == clave:
-        return wav
+    if wav.exists() and dichas.exists() and marca.exists() and json.loads(marca.read_text(encoding="utf-8")) == clave:
+        return wav, json.loads(dichas.read_text(encoding="utf-8"))
     reloj.paso(f"voz de edge-tts ({voz}, {len(tramos)} tramos con emoción)…")
-    edge = shutil.which("edge-tts")
-    cmd = [edge] if edge else [sys.executable, "-m", "edge_tts"]
     base = int(re.sub(r"[^\d-]", "", velocidad) or 0) + narrador["rate"]
-    partes = []
-    for i, t in enumerate(tramos):
+    partes, palabras, desde = [], [], 0.0
+    for t in tramos:
         r, p, v, silencio = EMOCIONES[t["emo"]]
         ajuste = {"rate": f"{base + r:+d}%", "pitch": f"{narrador['pitch'] + p:+d}Hz", "volume": f"{v:+d}%"}
         nombre = hashlib.sha1(json.dumps([voz, ajuste, narrador["temblor"], t["texto"]]).encode()).hexdigest()[:16]
-        pedazo = carpeta / "tramos" / f"{nombre}.wav"
-        if not pedazo.exists():
-            txt, mp3 = carpeta / "tramos" / "_t.txt", carpeta / "tramos" / "_t.mp3"
-            txt.write_text(t["texto"], encoding="utf-8", newline="\n")
-            correr(*cmd, "--voice", voz, f"--rate={ajuste['rate']}", f"--pitch={ajuste['pitch']}",
-                   f"--volume={ajuste['volume']}", "--file", txt, "--write-media", mp3)
+        pedazo, sus = carpeta / "tramos" / f"{nombre}.wav", carpeta / "tramos" / f"{nombre}.json"
+        if not (pedazo.exists() and sus.exists()):
+            mp3 = carpeta / "tramos" / "_t.mp3"
+            ps = _edge(t["texto"], voz, ajuste, mp3)
             filtro = "aresample=48000"
             if narrador["temblor"]:
                 filtro += f",vibrato=f=5.5:d={narrador['temblor']}"
             correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", mp3, "-af", filtro, "-ac", "1", pedazo)
-            txt.unlink(missing_ok=True)
             mp3.unlink(missing_ok=True)
+            guardar(sus, ps)
+        largo = duracion(pedazo)
+        for q in json.loads(sus.read_text(encoding="utf-8")):
+            palabras.append({"w": q["w"], "s": round(q["s"] + desde, 3), "e": round(q["e"] + desde, 3)})
         partes.append((pedazo, silencio + t["pausa"]))
+        desde += largo + silencio + t["pausa"]
     entradas, filtros = [], []
     for i, (pedazo, silencio) in enumerate(partes):
         entradas += ["-i", pedazo]
@@ -276,18 +277,48 @@ def voz_edge(raiz: Path, tramos: list[dict], voz: str, velocidad: str, narrador:
     une = "".join(f"[p{i}]" for i in range(len(partes)))
     correr("ffmpeg", "-nostdin", "-v", "error", "-y", *entradas, "-filter_complex",
            ";".join(filtros) + f";{une}concat=n={len(partes)}:v=0:a=1[a]", "-map", "[a]", "-ar", "48000", wav)
-    (carpeta / "guion.txt").write_text(" ".join(t["texto"] for t in tramos), encoding="utf-8", newline="\n")
+    guardar(dichas, palabras)
     guardar(marca, clave)
-    return wav
+    return wav, palabras
+
+
+def voz_propia(raiz: Path, audio: Path, reloj: Reloj) -> tuple[Path, list[dict]]:
+    """La grabación del usuario y el segundo de cada palabra, con Whisper (transformers, en la computadora; la primera
+    vez baja `openai/whisper-small`)."""
+    carpeta = raiz / "fuentes" / "voz"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    wav, dichas = carpeta / "voz.wav", carpeta / "palabras.json"
+    marca = carpeta / "voz.json"
+    clave = {"audio": str(audio), "tam": audio.stat().st_size}
+    if wav.exists() and dichas.exists() and marca.exists() and json.loads(marca.read_text(encoding="utf-8")) == clave:
+        return wav, json.loads(dichas.read_text(encoding="utf-8"))
+    reloj.paso("tu voz: la limpio y busco el segundo de cada palabra (Whisper)…")
+    correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", audio, "-vn", "-ac", "1", "-ar", "48000",
+           "-af", "silenceremove=start_periods=1:start_threshold=-45dB", wav)
+    import numpy as np
+    import torch
+    from transformers import pipeline
+    crudo = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(wav), "-ac", "1", "-ar", "16000", "-f",
+                            "f32le", "-"], capture_output=True, check=True).stdout
+    x = np.frombuffer(crudo, np.float32)
+    asr = pipeline("automatic-speech-recognition", model="openai/whisper-small",
+                   device=0 if torch.cuda.is_available() else -1)
+    r = asr({"raw": x, "sampling_rate": 16000}, return_timestamps="word", chunk_length_s=30,
+            generate_kwargs={"language": "spanish", "task": "transcribe"})
+    palabras = [{"w": c["text"].strip(), "s": round(c["timestamp"][0], 3),
+                 "e": round(c["timestamp"][1] if c["timestamp"][1] is not None else c["timestamp"][0] + 0.3, 3)}
+                for c in r["chunks"] if c["text"].strip()]
+    guardar(dichas, palabras)
+    guardar(marca, clave)
+    return wav, palabras
 
 
 # ---------------------------------------------------------------- subtítulos
 
 def con_letra_del_guion(ps: list[dict], texto: str) -> list[dict]:
-    """Los tiempos de WhisperX con las palabras tal como están en guion.md (el transcriptor oye «Don» donde dice
-    «Doña»): se emparejan y, donde el tramo tiene el mismo número de palabras, manda el guion."""
+    """Los tiempos de la voz con las palabras tal como están en guion.md (con su puntuación, y en una grabación lo que
+    el transcriptor oyó mal): se emparejan y, donde el tramo tiene el mismo número de palabras, manda el guion."""
     from difflib import SequenceMatcher
-    from momentos import normal
     guion = texto.split()
     a, b = [normal(p["w"]) for p in ps], [normal(w) for w in guion]
     salida = [dict(p) for p in ps]
@@ -403,20 +434,32 @@ def filtro_imagen(info: dict, ancho: int, alto: int, lento: float, total: float,
 
 
 def mezclar(raiz: Path, original: Path, info: dict, voz: Path, ganancia: float, lento: float, total: float,
-            salida: Path, desde: float = 0.0) -> None:
-    """La voz encima; el sonido original debajo, que se aparta cuando habla (sidechain). Sin masterizar."""
+            salida: Path, desde: float = 0.0, pista: Path | None = None) -> None:
+    """La voz encima; debajo, el sonido original (ya sin música ni voces) y la música si la hay, que se apartan
+    cuando habla (sidechain). Sin masterizar."""
     retraso = int(INICIO * 1000)
     entradas = ["-i", str(voz)]
-    voz_f = f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={retraso}|{retraso}"
+    fondos = []
     if info["audio"] and ganancia > 0:
         tempo = f"atempo={1 / lento:.4f}," if lento > 1.001 else ""
         entradas += ["-ss", f"{desde:.3f}", "-i", str(original)]
-        f = (f"{voz_f},asplit[v1][v2];"
-             f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,{tempo}volume={ganancia}[o];"
-             f"[o][v2]sidechaincompress=threshold=0.02:ratio=6:attack=30:release=500[od];"
-             f"[v1][od]amix=inputs=2:normalize=0:duration=longest,apad,atrim=duration={total:.3f}[a]")
-    else:
+        fondos.append(f"[{len(fondos) + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,{tempo}"
+                      f"volume={ganancia}")
+    if pista:
+        entradas += ["-stream_loop", "-1", "-i", str(pista)]
+        fondos.append(f"[{len(fondos) + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.35,"
+                      f"atrim=duration={total:.3f},afade=t=out:st={max(0, total - 2):.2f}:d=2")
+    voz_f = f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={retraso}|{retraso}"
+    if not fondos:
         f = f"{voz_f},apad,atrim=duration={total:.3f}[a]"
+    else:
+        n = len(fondos)
+        f = f"{voz_f},asplit={n + 1}[v0]" + "".join(f"[v{i + 1}]" for i in range(n)) + ";"
+        for i, fondo in enumerate(fondos):
+            f += (f"{fondo}[f{i}];[f{i}][v{i + 1}]sidechaincompress=threshold=0.02:ratio=6:attack=30:release=500"
+                  f"[d{i}];")
+        f += ("[v0]" + "".join(f"[d{i}]" for i in range(n)) +
+              f"amix=inputs={n + 1}:normalize=0:duration=longest,apad,atrim=duration={total:.3f}[a]")
     correr("ffmpeg", "-nostdin", "-v", "error", "-y", *entradas, "-filter_complex", f, "-map", "[a]",
            "-c:a", "pcm_s24le", "-ar", "48000", salida)
 
@@ -678,8 +721,8 @@ def aplicar(raiz: Path, info: dict, cortar: list[list[float]], tapar: list[dict]
         info.pop("segmentos", None)  # sus tiempos eran del video entero
     video = raiz / "fuentes" / info["archivo"]
     cada = max(0.5, round(info["duracion"] / 30, 2))
-    node("hoja.mjs", video, raiz / "revision" / "hoja-original.png", "--cada", cada,
-         "--columnas", 6 if info["alto"] > info["ancho"] else 5, "--ancho", 260)
+    hoja(video, raiz / "revision" / "hoja-original.png", cada=cada,
+         columnas=6 if info["alto"] > info["ancho"] else 5, ancho=260)
     info["hoja_cada"] = cada
     util = max(1.0, info["duracion"] - INICIO - COLA)
     info["palabras_objetivo"] = int(util * PALABRAS_POR_SEGUNDO * 0.92)
@@ -701,8 +744,7 @@ def hojas_limpieza(raiz: Path, entero: Path, d: dict) -> list[str]:
             else:
                 ts.append(round((a + b) / 2, 2))
                 rot.append("se corta")
-        node("hoja.mjs", entero, raiz / "revision" / "limpieza-cortes.png", "--t", ",".join(map(str, ts)),
-             "--rotulos", "|".join(rot), "--columnas", 8, "--ancho", 160)
+        hoja(entero, raiz / "revision" / "limpieza-cortes.png", tiempos=ts, rotulos=rot, columnas=8, ancho=160)
         hechas.append("revision/limpieza-cortes.png (deben verse rostros, letras, marcas, negro o un cartel)")
         sin, antes = [], 0.0
         for a, b in cortes + [[d["duracion"], d["duracion"]]]:
@@ -710,15 +752,13 @@ def hojas_limpieza(raiz: Path, entero: Path, d: dict) -> list[str]:
                 sin.append(round((antes + a) / 2, 1))
             antes = b
         if sin:
-            node("hoja.mjs", entero, raiz / "revision" / "limpieza-queda.png", "--t", ",".join(map(str, sin[:24])),
-                 "--columnas", 8, "--ancho", 160)
+            hoja(entero, raiz / "revision" / "limpieza-queda.png", tiempos=sin[:24], columnas=8, ancho=160)
             hechas.append("revision/limpieza-queda.png (no deben verse rostros ni letras)")
     if d["tapar"]:
         editado = raiz / "fuentes" / "editado.mp4"
         largo = medir(editado)["duracion"]
         ts = [min(round((t["de"] + t["a"]) / 2, 1), round(largo - 0.5, 1)) for t in d["tapar"]]
-        node("hoja.mjs", editado, raiz / "revision" / "limpieza-tapado.png", "--t", ",".join(map(str, ts)),
-             "--columnas", 4, "--ancho", 300)
+        hoja(editado, raiz / "revision" / "limpieza-tapado.png", tiempos=ts, columnas=4, ancho=300)
         hechas.append("revision/limpieza-tapado.png (la marca debe verse difuminada)")
     return hechas
 
@@ -792,7 +832,7 @@ def narrador(raiz: Path, args: list[str]) -> None:
     if info.get("persona") in ("mujer", "hombre") and info["persona"] != n["sexo"]:
         aviso = f" Ojo: en el video sale {'una mujer' if info['persona'] == 'mujer' else 'un hombre'}."
     print(f"✓ narra: {args[0]} ({n['voz']}"
-          + (f", {n['rate']} % más lento y {-n['pitch']} Hz más grave, con temblor" if n["temblor"] else "")
+          + (f", {-n['rate']} % más lento y {-n['pitch']} Hz más grave, con temblor" if n["temblor"] else "")
           + f").{aviso}")
 
 
@@ -834,10 +874,11 @@ def hacer(raiz: Path, args: list[str]) -> None:
     # Sin créditos: la voz es la grabación del usuario (--audio) o edge-tts (gratis, sin cuenta). Nada de voces de pago.
     if "--studio" in args:
         sys.exit("✗ Este estilo no gasta créditos: la voz es edge-tts (--edge <voz>) o la del usuario (--audio <archivo>).")
-    from voz import conseguir, palabras as dichas
     audio = opcion(args, "--audio")
     if audio:
-        conseguir(raiz, ["--audio", audio], texto, reloj)
+        if not Path(audio).exists():
+            sys.exit(f"✗ No encuentro la grabación {audio}.")
+        voz, dichas = voz_propia(raiz, Path(audio), reloj)
     else:
         # Quién narra lo eligió el usuario (`narrador`). Sin eso, la voz va con quien sale: mujer en pantalla, voz de
         # mujer; hombre, de hombre. Otra cosa solo a propósito.
@@ -854,10 +895,8 @@ def hacer(raiz: Path, args: list[str]) -> None:
                          f"{edge}. Pregúntale al usuario; si de verdad la quiere, añade --voz-distinta.")
             narr = dict(NARRADORES["mujer" if debida == VOCES["mujer"] else "hombre"])
         edge = edge or narr["voz"]
-        wav = voz_edge(raiz, tramos_del_guion(raiz), edge, velocidad, narr, reloj)
-        conseguir(raiz, ["--audio", str(wav)], texto, reloj)
-    voz = raiz / "fuentes" / "voz" / "original.wav"
-    ps = con_letra_del_guion(dichas(raiz, reloj), texto)
+        voz, dichas = voz_edge(raiz, tramos_del_guion(raiz), edge, velocidad, narr, reloj)
+    ps = con_letra_del_guion(dichas, texto)
     frases(ps, raiz / "revision" / "frases.txt", reloj)
 
     largo_voz = duracion(voz)
@@ -877,54 +916,70 @@ def hacer(raiz: Path, args: list[str]) -> None:
         escribir_ass(ps, ancho, alto, vertical, INICIO, rev / "subtitulos.ass", lugar)
         subs = "revision/subtitulos.ass"
 
+    # El sonido original sin música ni voces de personas (derechos de autor): se quitan las voces y se quedan los
+    # golpes; si hay música, o la voz no sale del todo, se silencia. `--sonido original` solo si el usuario dice que
+    # el sonido es suyo.
+    fondo = original
+    if info["audio"] and ganancia > 0 and opcion(args, "--sonido") != "original":
+        from sonido import limpiar_sonido
+        s = limpiar_sonido(original, raiz / "fuentes" / "sonido", reloj.paso)
+        reloj.paso(f"sonido del video: {s['modo']} ({s['motivo']})")
+        info = dict(info, sonido=s["modo"])
+        if s["modo"] == "silencio":
+            ganancia = 0
+        else:
+            fondo = Path(s["archivo"])
+        guardar(a, dict(json.loads(a.read_text(encoding="utf-8")), sonido={k: s[k] for k in ("modo", "motivo")}))
+
     reloj.paso("mezclo la voz con el sonido del video…")
     crudo, mezcla = rev / "_crudo.wav", rev / "_mezcla.wav"
-    mezclar(raiz, original, info, voz, ganancia, lento, total, crudo, desde)
-    node("masterizar.mjs", crudo, mezcla)
+    musica_wav = None
+    if musica:
+        reloj.paso("música de fondo…")
+        musica_wav = Path(pista) if pista else hacer_musica(rev / "_musica.wav", total)
+    mezclar(raiz, fondo, info, voz, ganancia, lento, total, crudo, desde, musica_wav)
+    masterizar(crudo, mezcla)
+
+    # La portada antes del video: en vertical va de primer cuadro (lo que se ve en el perfil antes de darle play).
+    reloj.paso("portada…")
+    portada = raiz / "portada.png"
+    # El fondo, un cuadro del video ya compuesto pero sin subtítulos (si no, la portada lleva media frase encima).
+    momento = (float(portada_t) - desde) * lento if portada_t else total * 0.4
+    momento = max(0.0, min(total - 0.5, momento))
+    fondo_p = rev / "_portada-fondo.png"
+    correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{desde:.3f}", "-i", original, "-filter_complex",
+           filtro_imagen(info, ancho, alto, lento, total, None), "-map", "[v]", "-ss", f"{momento:.2f}",
+           "-frames:v", "1", fondo_p, cwd=raiz)
+    hacer_portada(fondo_p, portada, titulo, horizontal=not vertical)
+    fondo_p.unlink(missing_ok=True)
 
     reloj.paso(f"compongo el video {formato} ({ancho}x{alto}, {total} s)…")
     out = raiz / "out"
     out.mkdir(exist_ok=True)
     video = out / f"{raiz.name}.mp4"
     filtro = filtro_imagen(info, ancho, alto, lento, total, subs)
+    entradas = ["-ss", f"{desde:.3f}", "-i", original, "-i", mezcla]
+    if vertical:  # la portada, en el primer cuadro
+        entradas += ["-i", portada]
+        filtro = (filtro.removesuffix("[v]") + "[vs];[2:v]scale={a}:{b},format=yuv420p[po];"
+                  "[vs][po]overlay=0:0:enable='eq(n,0)'[v]").format(a=ancho, b=alto)
     # x264 a crf 26 y no NVENC: el video del usuario casi siempre viene comprimido (de 3 a 8 Mbps), así que más calidad
-    # solo engorda el archivo. Y con x264, `portada.mjs` pega la portada sin recodificar (lee el crf del archivo); con
-    # NVENC lo recodificaba entero a crf 16 y un video de 3 min pasaba de 80 MB a 365 MB.
-    correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{desde:.3f}", "-i", original, "-i", mezcla,
+    # solo engorda el archivo.
+    correr("ffmpeg", "-nostdin", "-v", "error", "-y", *entradas,
            "-filter_complex", filtro,
            "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-crf", CRF, "-preset", "medium", "-pix_fmt", "yuv420p",
            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", "30",
            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", f"{total:.3f}", "-movflags", "+faststart", video,
            cwd=raiz)
-    crudo.unlink(missing_ok=True)
-    mezcla.unlink(missing_ok=True)
-
-    if musica:
-        reloj.paso("música de fondo…")
-        from sloth import sloth
-        extra = ["--pista", pista] if pista else []
-        sloth(str(BASE / "musica.py"), "--poner", str(video), *extra, check=True)
-
-    reloj.paso("portada…")
-    portada = raiz / "portada.png"
-    # El fondo, un cuadro del video ya compuesto pero sin subtítulos (si no, la portada lleva media frase encima).
-    momento = (float(portada_t) - desde) * lento if portada_t else total * 0.4
-    momento = max(0.0, min(total - 0.5, momento))
-    fondo = rev / "_portada-fondo.png"
-    correr("ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{desde:.3f}", "-i", original, "-filter_complex",
-           filtro_imagen(info, ancho, alto, lento, total, None), "-map", "[v]", "-ss", f"{momento:.2f}",
-           "-frames:v", "1", fondo, cwd=raiz)
-    extra = [] if vertical else ["--horizontal"]
-    node("portada_sin_ia.mjs", fondo, portada, "--titulo", titulo, "--color", "#ffd84a", *extra)
-    fondo.unlink(missing_ok=True)
-    if vertical:
-        node("portada.mjs", video, portada)
+    for x in (crudo, mezcla, rev / "_musica.wav"):
+        x.unlink(missing_ok=True)
 
     reloj.paso("compruebo el video…")
-    node("comprobar.mjs", video, "--fps", 30, "--tamano", f"{ancho}x{alto}")
-    hoja = rev / "hoja.png"
-    node("hoja.mjs", video, hoja, "--cada", max(0.5, round(total / 24, 2)), "--zonas")
-    reloj.listo(video, [hoja, portada])
+    comprobar(video, ancho, alto)
+    hoja_v = rev / "hoja.png"
+    hoja(video, hoja_v, cada=max(0.5, round(total / 24, 2)), columnas=6 if vertical else 4,
+         ancho=260 if vertical else 360, zonas=True)
+    reloj.listo(video, [hoja_v, portada])
 
 
 def main() -> None:
